@@ -3,7 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-pub const SUPPORTED_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "ogg", "m4a"];
+pub const SUPPORTED_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "ogg", "m4a", "aac", "mp4", "aiff"];
+pub const MAX_LIBRARY_TRACKS: usize = 10_000;
 
 #[derive(Debug, Clone)]
 pub struct StoragePaths {
@@ -53,9 +54,18 @@ pub fn is_supported_audio(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-pub fn scan_audio_folder(folder: &Path) -> Vec<PathBuf> {
+pub fn scan_audio_folder(folder: &Path, limit: usize) -> Vec<PathBuf> {
     let mut files = Vec::new();
-    for entry in WalkDir::new(folder).follow_links(false).into_iter().flatten() {
+    let cap = limit.min(MAX_LIBRARY_TRACKS);
+    for entry in WalkDir::new(folder)
+        .follow_links(true)
+        .max_depth(12)
+        .into_iter()
+        .flatten()
+    {
+        if files.len() >= cap {
+            break;
+        }
         let p = entry.path();
         if p.is_file() && is_supported_audio(p) {
             files.push(p.to_path_buf());

@@ -139,6 +139,64 @@ impl Database {
         Ok(true)
     }
 
+    pub fn count_tracks(&self) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tracks", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        Ok(count.max(0) as usize)
+    }
+
+    /// High-throughput single-transaction batch insert for importing up to 10,000 tracks smoothly.
+    pub fn bulk_upsert_tracks(&self, tracks: &[Track]) -> Result<(Vec<Track>, usize), String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("Falha ao iniciar transação SQLite: {e}"))?;
+
+        let mut inserted = Vec::with_capacity(tracks.len());
+        let mut skipped = 0usize;
+
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO tracks (id, title, artist, album, duration, format, file_path, cover_path, is_favorite, play_count, added_at, last_played_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                )
+                .map_err(|e| e.to_string())?;
+
+            for track in tracks {
+                let changed = stmt
+                    .execute(params![
+                        track.id,
+                        track.title,
+                        track.artist,
+                        track.album,
+                        track.duration,
+                        track.format,
+                        track.file_path,
+                        track.cover_path,
+                        if track.is_favorite { 1 } else { 0 },
+                        track.play_count,
+                        track.added_at,
+                        track.last_played_at,
+                    ])
+                    .map_err(|e| format!("Erro ao inserir música em lote: {e}"))?;
+
+                if changed > 0 {
+                    inserted.push(track.clone());
+                } else {
+                    skipped += 1;
+                }
+            }
+        }
+
+        tx.commit()
+            .map_err(|e| format!("Falha ao confirmar transação SQLite: {e}"))?;
+
+        Ok((inserted, skipped))
+    }
+
     pub fn get_all_tracks(&self) -> Result<Vec<Track>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
@@ -719,8 +777,8 @@ impl Database {
                 .prepare(
                     "SELECT id, title, artist, album, duration, format, file_path, cover_path, is_favorite, play_count, added_at, last_played_at
                      FROM tracks
-                     WHERE LOWER(title) LIKE ?1 OR LOWER(artist) LIKE ?1 OR LOWER(album) LIKE ?1
-                     ORDER BY title COLLATE NOCASE ASC LIMIT 100",
+                     WHERE LOWER(title) LIKE ?1 OR LOWER(artist) LIKE ?1 OR LOWER(album) LIKE ?1 OR LOWER(file_path) LIKE ?1
+                     ORDER BY title COLLATE NOCASE ASC LIMIT 500",
                 )
                 .map_err(|e| e.to_string())?;
             let rows = stmt

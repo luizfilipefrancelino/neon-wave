@@ -6,21 +6,75 @@ import type { Track } from "../types";
 
 type SortKey = "added_at" | "title" | "artist" | "album" | "duration" | "format";
 
+const PAGE_STEP = 200;
+const MAX_TRACKS_DISPLAY = 10000;
+
 let localFilter = "";
 let sortBy: SortKey = "added_at";
+let selectedFolder: string | null = null; // null = Todas as pastas
+let visibleLimit = PAGE_STEP;
+
+interface FolderGroup {
+  path: string;
+  name: string;
+  tracks: Track[];
+}
+
+export function getFolderPath(filePath: string): string {
+  const normalized = filePath.replace(/\//g, "\\");
+  const lastSlash = normalized.lastIndexOf("\\");
+  if (lastSlash <= 0) return "Pasta Raiz";
+  return normalized.slice(0, lastSlash);
+}
+
+export function getFolderName(folderPath: string): string {
+  const normalized = folderPath.replace(/[\\/]+$/, "");
+  const lastSlash = Math.max(normalized.lastIndexOf("\\"), normalized.lastIndexOf("/"));
+  return lastSlash >= 0 ? normalized.slice(lastSlash + 1) || normalized : normalized;
+}
+
+function buildFolderGroups(tracks: Track[]): FolderGroup[] {
+  const map = new Map<string, FolderGroup>();
+  for (const t of tracks) {
+    const fPath = getFolderPath(t.file_path);
+    const key = fPath.toLowerCase();
+    let group = map.get(key);
+    if (!group) {
+      group = { path: fPath, name: getFolderName(fPath), tracks: [] };
+      map.set(key, group);
+    }
+    group.tracks.push(t);
+  }
+  return Array.from(map.values()).sort((a, b) =>
+    a.name.localeCompare(b.name, "pt-BR", { sensitivity: "base" })
+  );
+}
 
 export function renderLibraryView(container: HTMLElement, mode: "library" | "local"): void {
   const allTracks = playerController.tracks;
+  const folders = buildFolderGroups(allTracks);
+
+  // Reset selectedFolder if it no longer exists
+  if (selectedFolder && !folders.some((f) => f.path.toLowerCase() === selectedFolder!.toLowerCase())) {
+    selectedFolder = null;
+  }
+
+  const activeFolderObj = selectedFolder
+    ? folders.find((f) => f.path.toLowerCase() === selectedFolder!.toLowerCase()) ?? null
+    : null;
+
+  const baseTracks = activeFolderObj ? activeFolderObj.tracks : allTracks;
   const q = localFilter.trim().toLowerCase();
 
-  const filtered = allTracks
+  const filtered = baseTracks
     .filter((t) => {
       if (!q) return true;
       return (
         t.title.toLowerCase().includes(q) ||
         t.artist.toLowerCase().includes(q) ||
         t.album.toLowerCase().includes(q) ||
-        t.format.toLowerCase().includes(q)
+        t.format.toLowerCase().includes(q) ||
+        getFolderName(getFolderPath(t.file_path)).toLowerCase().includes(q)
       );
     })
     .sort((a, b) => {
@@ -29,48 +83,89 @@ export function renderLibraryView(container: HTMLElement, mode: "library" | "loc
       return a[sortBy].localeCompare(b[sortBy], "pt-BR", { sensitivity: "base" });
     });
 
+  const visibleTracks = filtered.slice(0, visibleLimit);
+  const remainingCount = Math.max(0, filtered.length - visibleTracks.length);
+
   const title = mode === "local" ? "MÚSICAS LOCAIS" : "MINHA BIBLIOTECA";
-  const subtitle =
-    mode === "local"
-      ? "Reprodução direta dos arquivos no seu PC (MP3, WAV, FLAC, OGG, M4A) — sem copiar ou mover originais"
-      : `${allTracks.length} faixa(s) local(is) • ${playerController.youtubeVideos.length} vídeo(s) YouTube • ${playerController.playlists.length} playlist(s)`;
+  const queueLabel = activeFolderObj ? `Pasta: ${activeFolderObj.name}` : title;
+  const subtitle = activeFolderObj
+    ? `Pasta: ${activeFolderObj.path} • ${filtered.length} música(s)`
+    : `${allTracks.length} / ${MAX_TRACKS_DISPLAY.toLocaleString("pt-BR")} músicas em ${folders.length} pasta(s) • MP3, WAV, FLAC, OGG, M4A, AAC`;
+
+  const folderChipsHtml =
+    folders.length === 0
+      ? ""
+      : `
+      <div class="hud-panel" style="padding:14px 16px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:10px;">
+          <div class="rp-section-title" style="margin:0;">PASTAS IMPORTADAS (${folders.length})</div>
+          <span class="setting-desc">Clique em uma pasta para separar e tocar apenas as músicas dela</span>
+        </div>
+        <div class="folder-strip">
+          <div class="folder-chip ${selectedFolder === null ? "active" : ""}" data-select-folder="">
+            <div class="folder-chip-icon">◈</div>
+            <div style="min-width:0;flex:1;">
+              <div class="folder-chip-name">TODAS AS PASTAS</div>
+              <div class="folder-chip-meta">${allTracks.length} música(s)</div>
+            </div>
+          </div>
+          ${folders
+            .map((f) => {
+              const isAct = activeFolderObj?.path.toLowerCase() === f.path.toLowerCase();
+              return `
+                <div class="folder-chip ${isAct ? "active" : ""}" data-select-folder="${escapeHtml(f.path)}" title="${escapeHtml(f.path)}">
+                  <div class="folder-chip-icon">▤</div>
+                  <div style="min-width:0;flex:1;">
+                    <div class="folder-chip-name">${escapeHtml(f.name)}</div>
+                    <div class="folder-chip-meta">${f.tracks.length} música(s)</div>
+                  </div>
+                  <button class="icon-btn folder-play-btn" title="Tocar esta pasta" data-play-folder="${escapeHtml(f.path)}">▶</button>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      </div>
+    `;
 
   const rowsHtml =
-    filtered.length === 0
+    visibleTracks.length === 0
       ? `<tr><td colspan="6">
            <div class="empty-state" style="margin:14px 0;">
              <h3>${allTracks.length === 0 ? "BIBLIOTECA VAZIA" : "NENHUM RESULTADO ENCONTRADO"}</h3>
              <p>${
                allTracks.length === 0
-                 ? "Clique em IMPORT MUSIC ou IMPORTAR PASTA para carregar suas músicas diretamente do computador."
-                 : "Tente limpar o filtro de busca acima."
+                 ? "Clique em IMPORT MUSIC ou IMPORTAR PASTA para carregar até 10.000 músicas separadas automaticamente por pasta."
+                 : "Tente limpar o filtro ou selecionar outra pasta acima."
              }</p>
              ${
                allTracks.length === 0
-                 ? `<button id="lib-empty-import" class="btn btn-primary btn-sm">IMPORT MUSIC</button>`
+                 ? `<button id="lib-empty-import" class="btn btn-primary btn-sm">IMPORTAR PASTA</button>`
                  : ""
              }
            </div>
          </td></tr>`
-      : filtered.map((t, idx) => renderTrackRow(t, idx)).join("");
+      : visibleTracks.map((t, idx) => renderTrackRow(t, idx)).join("");
 
   container.innerHTML = `
     <div class="view-container">
       <div class="section-header" style="margin-bottom:0;">
         <div>
           <div class="section-title">${title}</div>
-          <div class="section-subtitle">${subtitle}</div>
+          <div class="section-subtitle">${escapeHtml(subtitle)}</div>
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;">
           <button id="lib-import-files" class="btn btn-primary btn-sm">IMPORT MUSIC</button>
           <button id="lib-import-folder" class="btn btn-cyan btn-sm">IMPORTAR PASTA</button>
           ${
             filtered.length > 0
-              ? `<button id="lib-play-all" class="btn btn-ghost btn-sm">▶ TOCAR TUDO</button>`
+              ? `<button id="lib-play-all" class="btn btn-ghost btn-sm">▶ ${activeFolderObj ? "TOCAR PASTA" : "TOCAR TUDO"}</button>`
               : ""
           }
         </div>
       </div>
+
+      ${folderChipsHtml}
 
       <div class="hud-panel">
         <div style="display:flex;gap:12px;align-items:center;margin-bottom:14px;flex-wrap:wrap;">
@@ -80,7 +175,7 @@ export function renderLibraryView(container: HTMLElement, mode: "library" | "loc
             style="flex:1;min-width:220px;"
             type="text"
             value="${escapeHtml(localFilter)}"
-            placeholder="Filtrar por música, artista, álbum ou formato..."
+            placeholder="Filtrar por música, artista, álbum, pasta ou formato..."
           />
           <select id="lib-sort-select" class="cyber-select">
             <option value="added_at" ${sortBy === "added_at" ? "selected" : ""}>Ordenar: Mais Recentes</option>
@@ -98,7 +193,7 @@ export function renderLibraryView(container: HTMLElement, mode: "library" | "loc
               <tr>
                 <th style="width:42px;">#</th>
                 <th>MÚSICA / ARTISTA</th>
-                <th>ÁLBUM</th>
+                <th>PASTA / ÁLBUM</th>
                 <th>FORMATO</th>
                 <th>DURAÇÃO</th>
                 <th style="text-align:right;">AÇÕES</th>
@@ -107,22 +202,65 @@ export function renderLibraryView(container: HTMLElement, mode: "library" | "loc
             <tbody>${rowsHtml}</tbody>
           </table>
         </div>
+
+        ${
+          remainingCount > 0
+            ? `<div style="display:flex;justify-content:center;align-items:center;gap:12px;margin-top:16px;">
+                 <span class="setting-desc">Exibindo ${visibleTracks.length} de ${filtered.length} músicas</span>
+                 <button id="lib-load-more" class="btn btn-cyan btn-sm">CARREGAR MAIS (+${Math.min(PAGE_STEP, remainingCount)})</button>
+                 <button id="lib-load-all" class="btn btn-ghost btn-sm">MOSTRAR TODAS</button>
+               </div>`
+            : ""
+        }
       </div>
     </div>
   `;
 
   container.querySelector("#lib-import-files")?.addEventListener("click", () => playerController.importFiles());
-  container.querySelector("#lib-empty-import")?.addEventListener("click", () => playerController.importFiles());
+  container.querySelector("#lib-empty-import")?.addEventListener("click", () => playerController.importFolder());
   container.querySelector("#lib-import-folder")?.addEventListener("click", () => playerController.importFolder());
   container.querySelector("#lib-play-all")?.addEventListener("click", () => {
     if (filtered.length > 0) {
-      playerController.playTrack(filtered[0], filtered, title);
+      playerController.playTrack(filtered[0], filtered, queueLabel);
     }
+  });
+
+  container.querySelectorAll<HTMLElement>("[data-select-folder]").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      if ((e.target as HTMLElement).closest("[data-play-folder]")) return;
+      const val = el.dataset.selectFolder ?? "";
+      selectedFolder = val || null;
+      visibleLimit = PAGE_STEP;
+      renderLibraryView(container, mode);
+    });
+  });
+
+  container.querySelectorAll<HTMLButtonElement>("[data-play-folder]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const targetPath = btn.dataset.playFolder!;
+      const group = folders.find((f) => f.path.toLowerCase() === targetPath.toLowerCase());
+      if (group && group.tracks.length > 0) {
+        selectedFolder = group.path;
+        playerController.playTrack(group.tracks[0], group.tracks, `Pasta: ${group.name}`);
+      }
+    });
+  });
+
+  container.querySelector("#lib-load-more")?.addEventListener("click", () => {
+    visibleLimit += PAGE_STEP;
+    renderLibraryView(container, mode);
+  });
+
+  container.querySelector("#lib-load-all")?.addEventListener("click", () => {
+    visibleLimit = filtered.length;
+    renderLibraryView(container, mode);
   });
 
   const filterInput = container.querySelector<HTMLInputElement>("#lib-filter-input")!;
   filterInput.addEventListener("input", () => {
     localFilter = filterInput.value;
+    visibleLimit = PAGE_STEP;
     renderLibraryView(container, mode);
     const nextInput = container.querySelector<HTMLInputElement>("#lib-filter-input");
     if (nextInput) {
@@ -136,13 +274,14 @@ export function renderLibraryView(container: HTMLElement, mode: "library" | "loc
     renderLibraryView(container, mode);
   });
 
-  bindTrackRowEvents(container, filtered, title);
+  bindTrackRowEvents(container, filtered, queueLabel);
 }
 
 export function renderTrackRow(t: Track, idx: number): string {
   const isCurrent = playerController.currentTrack?.id === t.id;
   const isPlaying = isCurrent && playerController.playback.is_playing;
   const art = coverSrc(t.cover_path);
+  const folderName = getFolderName(getFolderPath(t.file_path));
 
   return `
     <tr class="track-row ${isCurrent ? "playing" : ""}" data-track-id="${t.id}">
@@ -164,7 +303,10 @@ export function renderTrackRow(t: Track, idx: number): string {
           </div>
         </div>
       </td>
-      <td class="track-sub">${escapeHtml(t.album)}</td>
+      <td>
+        <div class="track-sub" style="color:var(--neon-cyan);font-size:11px;">▤ ${escapeHtml(folderName)}</div>
+        <div class="track-sub" style="font-size:11px;">${escapeHtml(t.album)}</div>
+      </td>
       <td><span class="format-badge">${escapeHtml(t.format)}</span></td>
       <td class="time-label" style="text-align:left;">${formatDuration(t.duration)}</td>
       <td>

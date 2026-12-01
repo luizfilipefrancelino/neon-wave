@@ -79,7 +79,7 @@ export async function pickMusicFiles(): Promise<string[]> {
     filters: [
       {
         name: "Arquivos de Áudio",
-        extensions: ["mp3", "wav", "flac", "ogg", "m4a"],
+        extensions: ["mp3", "wav", "flac", "ogg", "m4a", "aac", "mp4", "aiff"],
       },
     ],
   });
